@@ -1,0 +1,4 @@
+Vigas Train (9): ['V001', 'V002', 'V003', 'V004', 'V005', 'V006', 'V007', 'V008', 'V011']
+Vigas Test (3): ['V000', 'V009', 'V010']
+Control de grupos OK: intersección vacía.
+MAE Baseline físico Euler-Bernoulli en Test: 0.0148 mm

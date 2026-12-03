@@ -1,0 +1,138 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{lmodern}
+\usepackage[margin=1.8cm,top=1.6cm,bottom=1.6cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{titlesec}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\titleformat{\section}{\normalsize\bfseries}{\thesection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{7pt}{3pt}
+\setlist{nosep,leftmargin=1.2em}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\renewcommand{\arraystretch}{1.12}
+
+% --- Bloque de consola ---
+\usepackage{fancyvrb}
+\fvset{fontsize=\footnotesize,frame=single,framesep=2mm,rulecolor=\color{black!40}}
+
+\begin{document}
+
+% ===================== 1. ENCABEZADO Y RESUMEN =====================
+\begin{center}
+  {\Large\bfseries Diagnóstico de Fuga de Información y Referencia Física}\\[3pt]
+  {\small Herramientas Computacionales para Ingeniería II --- Unidad 4}\\[2pt]
+  {\small Gustavo ALonso Yáñez Cortes \quad|\quad \today}\\[2pt]
+  {\small Repositorio: \href{[COMPLETAR_URL_REPOSITORIO]}{[COMPLETAR\_URL]} \quad Commit: \texttt{[COMPLETAR\_HASH]}}
+\end{center}
+\vspace{-2pt}
+
+\textbf{Propósito.} Se audita el flujo de preprocesamiento y partición del conjunto de
+12 vigas (60 registros \emph{sintéticos analíticos} con cortante; \textbf{no} provienen de
+ensayos ni de simulaciones ANSYS/MAPDL), con el fin de garantizar que las métricas
+reportadas reflejen la capacidad real de predecir \emph{estructuras nuevas} y no la
+memorización de geometrías ya vistas.
+
+% ===================== 2. DIAGNÓSTICO =====================
+\section{Diagnóstico de riesgos y correcciones}
+
+\begin{table}[h!]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.5cm} Y Y Y@{}}
+\toprule
+\textbf{Riesgo} & \textbf{Causa} & \textbf{Efecto en la evaluación} & \textbf{Corrección} \\
+\midrule
+Fuga por unidad de partición &
+\texttt{train\_\allowbreak test\_\allowbreak split} divide las 60 filas al azar en lugar de agrupar por \texttt{beam\_id}; casos de carga de una misma viga quedan repartidos entre entrenamiento y prueba. &
+Métricas artificialmente infladas por memorización de geometrías conocidas; no valida el desempeño en estructuras nuevas. &
+\texttt{GroupShuffleSplit} con grupos definidos por \texttt{beam\_id}. \\
+\addlinespace
+Fuga en el escalamiento &
+\texttt{StandardScaler()\allowbreak.fit\_\allowbreak transform(X)} se ejecuta \emph{antes} de dividir el conjunto. &
+La media y la desviación estándar del conjunto de prueba se filtran hacia el entrenamiento. &
+Ajustar el escalador (\texttt{fit\_transform}) solo sobre \texttt{X\_train} y aplicar únicamente \texttt{transform} a \texttt{X\_test}. \\
+\addlinespace
+Ausencia de partición \emph{validation} y de controles &
+No existe una partición intermedia ni verificación automática de grupos disjuntos. &
+Sin base para ajustar hiperparámetros sin tocar \emph{test}; una fuga de grupos podría pasar inadvertida. &
+Separar además una partición \emph{validation} por \texttt{beam\_id} y verificar con \texttt{assert} que la intersección de grupos sea vacía. \\
+\bottomrule
+\end{tabularx}
+\caption{Riesgos detectados en el flujo original y su corrección.}
+\label{tab:riesgos}
+\end{table}
+\vspace{-8pt}
+
+\textbf{Qué ganaría la validación con una partición \emph{validation}.} Permite ajustar
+hiperparámetros, seleccionar arquitecturas y detectar sobreajuste de forma iterativa,
+manteniendo el conjunto \emph{test} completamente intacto para la evaluación final
+\cite{sklearn_pitfalls}.
+
+% ===================== 3. IMPLEMENTACIÓN =====================
+\section{Implementación corregida y control reproducible}
+
+La partición corregida asigna 9 vigas a entrenamiento y 3 a prueba, y la prueba
+automática confirma que \(\text{Train}\cap\text{Test}=\varnothing\):
+
+\begin{Verbatim}
+train beams (9): ['V001','V002','V003','V004','V005','V006','V007','V008','V011']
+test  beams (3): ['V000','V009','V010']
+overlap = set(train_beams) & set(test_beams)
+assert len(overlap) == 0     # OK -> interseccion vacia
+\end{Verbatim}
+
+\textbf{Entorno:} Google Colab, Python 3.13.18, pandas 2.2.3, numpy 2.4.6, scikit-learn 1.6.1.
+
+% ===================== 4. FÍSICA =====================
+\section{Fundamentación física y \emph{baseline} analítico}
+
+Para una viga en voladizo con carga puntual \(P\) en el extremo libre, la flecha máxima
+según Euler--Bernoulli \cite{beer_mechanics,gere_mechanics}, calculada sin usar las
+etiquetas \texttt{delta\_mm}, es
+\begin{equation}
+  \delta_{\mathrm{EB}}=\frac{P\,L^{3}}{3\,E\,I}\times 1000\ \ [\mathrm{mm}],
+  \qquad I=\frac{b\,h^{3}}{12}\ \ [\mathrm{m^{4}}],
+  \label{eq:eb}
+\end{equation}
+con unidades consistentes: \(P\) en N; \(L\), \(b\), \(h\) en m; \(E\) en Pa. El factor
+1000 convierte la flecha de m a mm.
+
+\textbf{Hipótesis y alcance.}
+\begin{itemize}
+  \item Material homogéneo, isótropo y elástico lineal.
+  \item Pequeñas deformaciones.
+  \item Secciones planas perpendiculares al eje neutro tras la flexión.
+  \item Se desprecia la deformación por cortante.
+\end{itemize}
+
+\textbf{Interpretación.} Sobre el conjunto de prueba, el \emph{baseline} de la
+Ec.~\eqref{eq:eb} alcanza un \(\mathrm{MAE}=0{,}0148\ \mathrm{mm}\). Esta leve desviación
+respecto de \texttt{delta\_mm} es físicamente esperable: los datos sintéticos incluyen
+deformación por corte (teoría de Timoshenko \cite{timoshenko1921}), efecto que la
+Ec.~\eqref{eq:eb} omite. Este valor fija la \textbf{cota mínima} que cualquier modelo
+futuro debe superar para aportar información más allá de la física analítica.
+
+% ===================== 5. IA Y BIBLIOGRAFÍA =====================
+\section{Declaración de uso de IA y bibliografía}
+
+\textbf{Declaración.} Se utilizaron herramientas de IA generativa (Claude, Anthropic) y (Gemini, Google)
+como apoyo en la estructuración del código y en la redacción. Todos los cálculos
+numéricos, las particiones y las fórmulas físicas fueron verificados manualmente
+mediante ejecución en Python. Los marcos de trabajo usados se documentan en
+\cite{sklearn_pitfalls,pytorch_basics}.
+
+\renewcommand{\refname}{\vspace{-4pt}Referencias}
+\small
+\bibliographystyle{unsrt}
+\bibliography{refs}
+
+\end{document}
